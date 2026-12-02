@@ -310,21 +310,28 @@ function doLogin(ready){ busy($('#lgBtn'),async()=>{
 }); }
 function logout(){ S.tok=null; store.del(TOK); shareTok(); S.R=[]; S.T=[]; S.H=[]; showLogin(); }
 async function load(silent){
-  shareTok(); const d=await call('load'); S.R=d.records; S.T=d.todos; S.H=d.history; S.set=d.settings;
+  shareTok(); const d=await call('load'); S.R=d.records; S.T=d.todos; S.H=d.history; S.set=d.settings; S.devices=d.devices;
   if(!silent || !$('#modal').innerHTML) render();
 }
 
 /* ---- phone notifications ---- */
 const canPush = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && !!document.querySelector('link[rel=manifest]');
 async function shareTok(){ try{ const c=await caches.open('mycrmauth'); if(S.tok) await c.put('./auth', new Response(JSON.stringify({url:EXEC_URL,token:S.tok}))); else await c.delete('./auth'); }catch(e){} }
-async function checkPush(){ if(!canPush()) return; try{ const g=await navigator.serviceWorker.ready; S.push = Notification.permission==='granted' && !!(await g.pushManager.getSubscription()); if(S.view==='today' && !$('#modal').innerHTML) render(); }catch(e){} }
+async function checkPush(){ S.push=false; if(canPush()) try{ const g=await navigator.serviceWorker.ready; S.push = Notification.permission==='granted' && !!(await g.pushManager.getSubscription()); }catch(e){} if(S.tok && ['today','todo'].includes(S.view) && $('#view') && !$('#modal').innerHTML) render(); }
+const pushBar = () => S.push===false && window.matchMedia('(pointer: coarse)').matches ? '<button class="btn pri" style="width:100%;margin:8px 0" onclick="pushOn(this)">🔔 Turn on phone reminders</button>' : '';
 function pushOn(b){ busy(b,async()=>{
-  if(!canPush()) throw new Error('Open the installed app on your phone to turn this on');
-  if((await Notification.requestPermission())!=='granted') throw new Error('Notifications are blocked. Allow them for this app in phone settings.');
+  let step='Checking this phone';
+  try{
+  if(!canPush()) throw new Error('This browser cannot receive notifications. Open the link in Chrome and install from there.');
+  step='Asking permission'; if((await Notification.requestPermission())!=='granted') throw new Error('Notifications are blocked. In phone Settings, open Apps, then My CRM (or Chrome), then Notifications, and turn them on.');
+  step='Connecting to Google notifications';
   const k=(await call('pushKey')).key, raw=atob(k.replace(/-/g,'+').replace(/_/g,'/')), key=Uint8Array.from(raw,c=>c.charCodeAt(0)), g=await navigator.serviceWorker.ready;
-  let sub=await g.pushManager.getSubscription(); if(!sub) sub=await g.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
-  await call('pushOn',{endpoint:sub.endpoint}); S.push=true; await shareTok();
-  const n=await call('testPush'); toast(n?'Test sent. It should appear in a few seconds.':'Saved, but the test could not be sent',!n); if(!$('#modal').innerHTML) render();
+  g.update().catch(()=>{}); let sub=await g.pushManager.getSubscription(); if(!sub) sub=await g.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
+  step='Saving this phone'; await call('pushOn',{endpoint:sub.endpoint}); S.push=true; await shareTok();
+  step='Sending the test'; const n=await call('testPush');
+  if(!n.sent) throw new Error('The test was not accepted (code '+n.codes.join(', ')+')');
+  modal('Phone reminders','<div class="box log"><b>✓ Turned on. Test sent.</b><div class="sub" style="margin-top:6px">It should appear within a few seconds. If it does not, allow notifications for My CRM and Chrome in phone Settings, set battery to Unrestricted, and turn off Do Not Disturb.</div></div>');
+  }catch(e){ modal('Phone reminders',`<div class="box"><b style="color:var(--red)">Not turned on</b><div style="margin-top:8px">${esc(e.message)}</div><div class="sub" style="margin-top:8px">Step: ${step}</div></div>`); }
 }); }
 
 /* ---- ask before closing (phone back button) ---- */
@@ -384,7 +391,7 @@ function vToday(){
   const body=sec('To-dos',todos,todoCard)+sec('Overdue follow-ups',over,recCard,'overdue')+sec('Follow-ups today',due,recCard)+sec('Renewals and SIPs · next 30 days',ren,recCard,'appt');
   $('#view').innerHTML=`<h2>Good ${h<12?'morning':h<17?'afternoon':'evening'}${S.set.me?', '+esc(S.set.me):''}</h2>
     <div class="tiles">${tile(todos.length,'To-dos today','green',"go('todo')")}${tile(due.length,'Follow-ups today','',"go('follow')")}${tile(over.length,'Overdue','red',"go('follow')")}${tile(ren.length,'Renewals / SIPs','gold',"S.view='closed';S.stage='renew';S.q='';S.type='';render()")}</div>
-    ${canPush()&&S.push===false?'<button class="btn pri" style="width:100%;margin:8px 0" onclick="pushOn(this)">🔔 Turn on phone reminders</button>':''}
+    ${pushBar()}
     ${body||`<div class="empty">${S.R.length||S.T.length?'All clear for today 🎉':'Tap + to add your first client or to-do'}</div>`}`;
 }
 const match = r => (!S.type||r.type===S.type) && (!S.q||[r.name,r.phone,r.city,r.remarks,r.referred_by,r.company,r.policy_no].join(' ').toLowerCase().includes(S.q.toLowerCase()));
@@ -412,7 +419,7 @@ function vClosed(){
 }
 function vTodo(){
   const t=today(), o=S.T.filter(x=>x.done!=='yes').sort(byDate('due')), d=S.T.filter(x=>x.done==='yes').sort((a,b)=>b.done_at.localeCompare(a.done_at)).slice(0,50);
-  $('#view').innerHTML=`<div class="bar" style="justify-content:space-between"><h2 style="margin:0">To-do</h2><button class="btn pri" onclick="editTodo()">+ Add to-do</button></div>
+  $('#view').innerHTML=`<div class="bar" style="justify-content:space-between"><h2 style="margin:0">To-do</h2><button class="btn pri" onclick="editTodo()">+ Add to-do</button></div>${pushBar()}
     <div class="chips"><button class="chip ${S.todoTab==='open'?'on':''}" onclick="S.todoTab='open';vTodo()">Pending ${o.length}</button><button class="chip ${S.todoTab==='done'?'on':''}" onclick="S.todoTab='done';vTodo()">Done</button></div>
     ${S.todoTab==='done'?(sec('Done',d,todoCard)||'<div class="empty" style="margin-top:12px">Nothing done yet</div>'):(sec('Overdue',o.filter(x=>x.due&&dp(x.due)<t),todoCard)+sec('Today',o.filter(x=>dp(x.due)===t),todoCard)+sec('Upcoming',o.filter(x=>dp(x.due)>t),todoCard)+sec('No date',o.filter(x=>!x.due),todoCard)||'<div class="empty" style="margin-top:12px">No pending to-dos</div>')}`;
 }
@@ -516,7 +523,7 @@ function openSettings(){
   const s=S.set, f=(k,l,h)=>`<div class="field"><label>${l}</label><input type="${k==='me'?'text':'email'}" id="s_${k}" value="${esc(s[k])}" style="width:100%"><div class="sub">${h}</div></div>`;
   modal('Settings',`${f('me','Your name','Used in WhatsApp messages')}${f('email','Daily 8 AM email goes to','Empty = the Google account that runs this app')}${f('backup','Weekly backup goes to','Every Sunday. Empty = backup off')}
    <div class="row2col"><button class="btn pri" onclick="saveSet(this)">Save</button><button class="btn" onclick="busy(this,async()=>toast(await call('testEmail')))">Send today's email now</button><button class="btn" onclick="busy(this,async()=>toast(await call('backupNow')))">Back up now</button></div>
-   ${canPush()?`<div class="box"><b>🔔 Phone reminders</b><div class="sub" style="margin:6px 0 10px">${S.push?'On for this device.':'Off for this device.'}</div><button class="btn ${S.push?'':'pri'}" onclick="pushOn(this)">${S.push?'Send a test':'Turn on'}</button></div>`:''}
+   <div class="box"><b>🔔 Phone reminders</b><div class="sub" style="margin:6px 0 10px">${S.push?'On for this device.':'Off for this device.'} Devices connected: ${S.devices||0}. App version 4.</div><button class="btn ${S.push?'':'pri'}" onclick="pushOn(this)">${S.push?'Send a test':'Turn on'}</button></div>
    <div class="box"><b>Import from old sheet</b><div class="sub" style="margin:6px 0 10px">You choose which rows come in. The old sheet is not changed.</div><button class="btn" onclick="openImport(this)">Review rows</button></div>
    <div class="box"><b>Change password</b><div class="field"><input type="password" id="p_old" placeholder="Current password" autocomplete="current-password" style="width:100%"></div><div class="field"><input type="password" id="p_new" placeholder="New password (8 or more)" autocomplete="new-password" style="width:100%"></div><button class="btn" onclick="changePw(this)">Change</button></div>
    <button class="btn" style="margin-top:14px" onclick="logout()">Log out</button>`);
@@ -542,6 +549,6 @@ function doImport(b){ const keys=[...document.querySelectorAll('.irow input:chec
 setInterval(()=>{ if(S.tok && !$('#modal').innerHTML && document.visibilityState==='visible' && !(document.activeElement && document.activeElement.tagName==='INPUT')) load(true).catch(()=>{}); }, 240000);
 
 </script>
-<script>if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');</script>
+<script>if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js',{updateViaCache:'none'});</script>
 </body>
 </html>
