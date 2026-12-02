@@ -232,6 +232,7 @@ input:focus,select:focus,textarea:focus{outline:2px solid #9fd3b6;border-color:v
 .ev.kx{padding:2px 7px;border-radius:6px;font-size:11px}.dbody{padding-bottom:calc(30px + env(safe-area-inset-bottom))}main{padding-bottom:90px}
 @media (max-width:700px){.fab{right:16px;bottom:calc(76px + env(safe-area-inset-bottom))}main{padding-bottom:calc(150px + env(safe-area-inset-bottom))}.bnav button{font-size:9.5px}}
 .who{margin-left:auto}
+.exit{position:fixed;inset:0;z-index:90;background:rgba(20,30,25,.45);display:grid;place-items:center;padding:20px}.exitbox{background:#fff;border-radius:16px;padding:22px;width:min(340px,100%);display:grid;gap:18px;font-size:16px}.exitbox .btn{flex:1;padding:12px}
 
 </style>
 <link rel="manifest" href="manifest.json"><meta name="theme-color" content="#0d7a43"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="My CRM"><link rel="apple-touch-icon" href="apple-touch-icon.png"><link rel="icon" type="image/png" href="favicon.png">
@@ -307,11 +308,39 @@ function doLogin(ready){ busy($('#lgBtn'),async()=>{
   const password=$('#lgPass').value, r=await call(ready?'login':'setPassword',{password,code:ready?'':$('#lgCode').value});
   S.tok=r.token; store.set(TOK,r.token); await load();
 }); }
-function logout(){ S.tok=null; store.del(TOK); S.R=[]; S.T=[]; S.H=[]; showLogin(); }
+function logout(){ S.tok=null; store.del(TOK); shareTok(); S.R=[]; S.T=[]; S.H=[]; showLogin(); }
 async function load(silent){
-  const d=await call('load'); S.R=d.records; S.T=d.todos; S.H=d.history; S.set=d.settings;
+  shareTok(); const d=await call('load'); S.R=d.records; S.T=d.todos; S.H=d.history; S.set=d.settings;
   if(!silent || !$('#modal').innerHTML) render();
 }
+
+/* ---- phone notifications ---- */
+const canPush = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && !!document.querySelector('link[rel=manifest]');
+async function shareTok(){ try{ const c=await caches.open('mycrmauth'); if(S.tok) await c.put('./auth', new Response(JSON.stringify({url:EXEC_URL,token:S.tok}))); else await c.delete('./auth'); }catch(e){} }
+async function checkPush(){ if(!canPush()) return; try{ const g=await navigator.serviceWorker.ready; S.push = Notification.permission==='granted' && !!(await g.pushManager.getSubscription()); if(S.view==='today' && !$('#modal').innerHTML) render(); }catch(e){} }
+function pushOn(b){ busy(b,async()=>{
+  if(!canPush()) throw new Error('Open the installed app on your phone to turn this on');
+  if((await Notification.requestPermission())!=='granted') throw new Error('Notifications are blocked. Allow them for this app in phone settings.');
+  const k=(await call('pushKey')).key, raw=atob(k.replace(/-/g,'+').replace(/_/g,'/')), key=Uint8Array.from(raw,c=>c.charCodeAt(0)), g=await navigator.serviceWorker.ready;
+  let sub=await g.pushManager.getSubscription(); if(!sub) sub=await g.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
+  await call('pushOn',{endpoint:sub.endpoint}); S.push=true; await shareTok();
+  const n=await call('testPush'); toast(n?'Test sent. It should appear in a few seconds.':'Saved, but the test could not be sent',!n); if(!$('#modal').innerHTML) render();
+}); }
+
+/* ---- ask before closing (phone back button) ---- */
+const isApp = () => window.matchMedia('(display-mode: standalone)').matches && window.matchMedia('(pointer: coarse)').matches;
+let guardOn=false;
+function armBack(){
+  if(guardOn || !isApp()) return;
+  if('CloseWatcher' in window){ const w=new CloseWatcher(); guardOn=true; w.onclose=()=>{ guardOn=false; onBack(); }; }
+  else if(!armBack.busy){ history.pushState({g:1},''); guardOn=true; }
+}
+function onBack(){ if($('#modal').innerHTML){ closeM(); armBack(); } else if(!$('#exit')) askExit(); }
+window.addEventListener('popstate',()=>{ if(guardOn){ guardOn=false; onBack(); } });
+function askExit(){ const d=document.createElement('div'); d.id='exit'; d.className='exit'; d.innerHTML='<div class="exitbox" role="dialog" aria-label="Close the app?"><b>Do you want to close the app?</b><div class="row2col"><button class="btn" onclick="stay()">Stay</button><button class="btn pri" onclick="leave()">Close</button></div></div>'; document.body.appendChild(d); }
+function stay(){ $('#exit').remove(); armBack(); }
+function leave(){ $('#exit').remove(); window.close(); setTimeout(()=>{ toast('Press back once more to close'); setTimeout(armBack,4000); },300); }
+document.addEventListener('click',()=>{ if(!$('#exit')) armBack(); });
 
 /* ---- frame ---- */
 function go(v){ S.view=v; S.q=''; S.type=''; S.stage=''; render(); window.scrollTo(0,0); }
@@ -355,6 +384,7 @@ function vToday(){
   const body=sec('To-dos',todos,todoCard)+sec('Overdue follow-ups',over,recCard,'overdue')+sec('Follow-ups today',due,recCard)+sec('Renewals and SIPs · next 30 days',ren,recCard,'appt');
   $('#view').innerHTML=`<h2>Good ${h<12?'morning':h<17?'afternoon':'evening'}${S.set.me?', '+esc(S.set.me):''}</h2>
     <div class="tiles">${tile(todos.length,'To-dos today','green',"go('todo')")}${tile(due.length,'Follow-ups today','',"go('follow')")}${tile(over.length,'Overdue','red',"go('follow')")}${tile(ren.length,'Renewals / SIPs','gold',"S.view='closed';S.stage='renew';S.q='';S.type='';render()")}</div>
+    ${canPush()&&S.push===false?'<button class="btn pri" style="width:100%;margin:8px 0" onclick="pushOn(this)">🔔 Turn on phone reminders</button>':''}
     ${body||`<div class="empty">${S.R.length||S.T.length?'All clear for today 🎉':'Tap + to add your first client or to-do'}</div>`}`;
 }
 const match = r => (!S.type||r.type===S.type) && (!S.q||[r.name,r.phone,r.city,r.remarks,r.referred_by,r.company,r.policy_no].join(' ').toLowerCase().includes(S.q.toLowerCase()));
@@ -486,6 +516,7 @@ function openSettings(){
   const s=S.set, f=(k,l,h)=>`<div class="field"><label>${l}</label><input type="${k==='me'?'text':'email'}" id="s_${k}" value="${esc(s[k])}" style="width:100%"><div class="sub">${h}</div></div>`;
   modal('Settings',`${f('me','Your name','Used in WhatsApp messages')}${f('email','Daily 8 AM email goes to','Empty = the Google account that runs this app')}${f('backup','Weekly backup goes to','Every Sunday. Empty = backup off')}
    <div class="row2col"><button class="btn pri" onclick="saveSet(this)">Save</button><button class="btn" onclick="busy(this,async()=>toast(await call('testEmail')))">Send today's email now</button><button class="btn" onclick="busy(this,async()=>toast(await call('backupNow')))">Back up now</button></div>
+   ${canPush()?`<div class="box"><b>🔔 Phone reminders</b><div class="sub" style="margin:6px 0 10px">${S.push?'On for this device.':'Off for this device.'}</div><button class="btn ${S.push?'':'pri'}" onclick="pushOn(this)">${S.push?'Send a test':'Turn on'}</button></div>`:''}
    <div class="box"><b>Import from old sheet</b><div class="sub" style="margin:6px 0 10px">You choose which rows come in. The old sheet is not changed.</div><button class="btn" onclick="openImport(this)">Review rows</button></div>
    <div class="box"><b>Change password</b><div class="field"><input type="password" id="p_old" placeholder="Current password" autocomplete="current-password" style="width:100%"></div><div class="field"><input type="password" id="p_new" placeholder="New password (8 or more)" autocomplete="new-password" style="width:100%"></div><button class="btn" onclick="changePw(this)">Change</button></div>
    <button class="btn" style="margin-top:14px" onclick="logout()">Log out</button>`);
@@ -503,6 +534,7 @@ function doImport(b){ const keys=[...document.querySelectorAll('.irow input:chec
 
 /* ---- start ---- */
 (async function boot(){
+  armBack(); checkPush();
   S.tok=store.get(TOK);
   if(!S.tok) return showLogin();
   try{ await load(); }catch(e){ if(/Please log in/.test(e.message)) logout(); else $('#app').innerHTML='<div class="loading">'+esc(e.message)+'<br><br><button class="btn" onclick="location.reload()">Try again</button></div>'; }
