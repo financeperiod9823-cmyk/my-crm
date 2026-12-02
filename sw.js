@@ -1,5 +1,5 @@
 // My CRM: caches the app screens only, never client data.
-const CACHE = 'mycrm-v4';
+const CACHE = 'mycrm-v5';
 const SHELL = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x.startsWith('mycrm-') && x !== CACHE).map(x => caches.delete(x))))); self.clients.claim(); });
@@ -27,14 +27,10 @@ self.addEventListener('push', e => e.waitUntil((async () => {
   if (ring.length) {
     const open = (await clients.matchAll({ type: 'window', includeUncontrolled: true })).filter(w => w.url.startsWith(self.registration.scope) && w.visibilityState === 'visible');
     open.forEach(w => w.postMessage({ ring }));
-    for (let i = 0; i < (open.length ? 1 : 10); i++) {
-      for (const x of ring) {
-        if (stopped.has(x.k)) continue;
-        if (i && !(await self.registration.getNotifications({ tag: x.k })).length) { await halt(x.k); continue; }
-        await show(x.t, x.b, x.k, x);
-      }
-      if (ring.every(x => stopped.has(x.k))) break;
-      await sleep(5000);
+    for (const x of ring) {   // the server sends a new push for every ring; a brand-new notification each time always makes a sound
+      const before = (await self.registration.getNotifications()).filter(n => n.data && n.data.k === x.k);
+      if (!stopped.has(x.k)) await show(x.t, x.b, x.k + '#' + Date.now(), x);
+      before.forEach(n => n.close());
     }
   } else if (!fresh.length) {   // already stopped: show nothing that lasts
     await self.registration.showNotification('My CRM', { tag: 'quiet', silent: true });
@@ -47,7 +43,7 @@ function show(title, body, tag, ring) {
     data: ring ? { k: ring.k, id: ring.id } : null,
     actions: ring ? [{ action: 'stop', title: 'Stop' }].concat(ring.id === 'test' ? [] : [{ action: 'done', title: 'Done' }]) : [] });
 }
-async function halt(k) { stopped.add(k); (await self.registration.getNotifications({ tag: k })).forEach(n => n.close()); try { await api('stopRing', { k }); } catch (err) {} }
+async function halt(k) { stopped.add(k); (await self.registration.getNotifications()).filter(n => n.data && n.data.k === k).forEach(n => n.close()); try { await api('stopRing', { k }); } catch (err) {} }
 self.addEventListener('notificationclose', e => { const d = e.notification.data; if (d && d.k) e.waitUntil(halt(d.k)); });
 self.addEventListener('notificationclick', e => {
   const d = e.notification.data;

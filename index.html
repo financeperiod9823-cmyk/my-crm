@@ -338,6 +338,7 @@ function pushOn(b){ busy(b,async()=>{
 let audio=null, ringTimer=null, ringPoll=null;
 document.addEventListener('pointerdown',()=>{ try{ audio=audio||new (window.AudioContext||window.webkitAudioContext)(); audio.resume(); }catch(e){} });
 function beep(){ if(navigator.vibrate) navigator.vibrate([400,150,400]); if(!audio) return; [0,.25,.5].forEach(t=>{ const o=audio.createOscillator(), g=audio.createGain(); o.type='square'; o.frequency.value=880; g.gain.setValueAtTime(.25,audio.currentTime+t); g.gain.linearRampToValueAtTime(0,audio.currentTime+t+.2); o.connect(g); g.connect(audio.destination); o.start(audio.currentTime+t); o.stop(audio.currentTime+t+.2); }); }
+function testAlarm(b){ b.disabled=true; toast('Lock your phone now. The alarm starts in about 10 seconds.'); call('testPush',{alarm:1}).then(n=>{ if(!n.sent) toast('The alarm was not accepted',true); }).catch(()=>{}).then(()=>{ b.disabled=false; }); }
 function ringEnd(){ clearInterval(ringTimer); clearInterval(ringPoll); ringTimer=ringPoll=null; if($('#ring')) $('#ring').remove(); if(navigator.vibrate) navigator.vibrate(0); }
 function ringShow(list){
   list=list||[]; if(!list.length) return ringEnd();
@@ -376,7 +377,7 @@ function render(){
     <nav class="bnav">${NAV.map(n=>`<button class="${S.view===n[0]?'on':''}" onclick="go('${n[0]}')"><svg viewBox="0 0 24 24">${n[2]}</svg>${n[1]}</button>`).join('')}</nav>`;
   ({today:vToday,follow:vFollow,closed:vClosed,todo:vTodo,cal:vCal,sum:vSum})[S.view]();
 }
-function addMenu(){ modal('Add',`<div class="addgrid"><button class="btn pri" onclick="editTodo()">✓ To-do</button><button class="btn pri" onclick="editRec(null,'Follow-up')">Follow-up client</button><button class="btn pri" onclick="editRec(null,'Closed')">Closure record</button></div>`); }
+function addMenu(){ modal('Add',`<div class="addgrid"><button class="btn pri" onclick="editTodo()">✓ To-do</button><button class="btn pri" onclick="editRec(null,'Follow-up')">Follow-up client</button>${canPick()?`<button class="btn pri" onclick="editRec(null,'Follow-up');pickContact()">👤 Follow-up from my contacts</button>`:''}<button class="btn pri" onclick="editRec(null,'Closed')">Closure record</button></div>`); }
 function modal(title,body){ $('#modal').innerHTML=`<div class="ov" onclick="if(event.target===this)closeM()"><div class="drawer"><div class="dhead"><button class="x" aria-label="Close" onclick="closeM()">×</button><div class="dt">${title}</div></div><div class="dbody">${body}</div></div></div>`; }
 function closeM(){ $('#modal').innerHTML=''; S.rec=null; S.armed=''; if(S.tok) render(); }
 const sec = (t,a,f,cls) => a.length ? `<h3>${t} (${a.length})</h3><div class="list">${a.map(x=>f(x,cls)).join('')}</div>` : '';
@@ -496,7 +497,7 @@ function editRec(id,status){
   const r=id?S.R.find(x=>x.id===id):{type:'General insurance',status:status||'Follow-up',next_followup:status==='Closed'?'':addDays(1),closed_on:status==='Closed'?today():''}, st=status||r.status;
   const f=(k,l,t)=>`<div class="field"><label>${l}</label><input type="${t||'text'}" id="e_${k}" value="${esc(t==='date'?dp(r[k]):r[k])}" style="width:100%" ${k==='amount'?'inputmode="numeric"':''} ${k==='phone'?'oninput="dup()"':''}></div>`;
   const sel=(k,l,o,v)=>`<div class="field"><label>${l}</label><select id="e_${k}" style="width:100%" ${k==='status'?'onchange="stageUi()"':''}>${o.map(x=>`<option ${x===v?'selected':''} value="${x}">${x||'Not set'}</option>`).join('')}</select></div>`;
-  modal(id?'Edit':st==='Closed'?'New closure':'New follow-up',`<input type="hidden" id="e_id" value="${id||''}">${f('name','Client name *')}${f('phone','Phone','tel')}<div id="dup"></div>
+  modal(id?'Edit':st==='Closed'?'New closure':'New follow-up',`<input type="hidden" id="e_id" value="${id||''}">${f('name','Client name *')}${f('phone','Phone','tel')}${canPick()?'<button class="btn" onclick="pickContact()">👤 Pick from contacts</button>':''}<div id="tels" class="chips" style="margin-top:8px"></div><div id="dup"></div>
    <div class="two">${sel('type','Type',TYPES,r.type)}${sel('status','Status',STAGES,st)}</div>
    <div class="two">${f('amount','Amount ₹')}${f('next_followup','Next follow-up','date')}</div>
    <div id="clo"><div class="two">${f('closed_on','Closed on','date')}${f('renewal','Renewal / SIP / maturity date','date')}</div><div class="two">${sel('frequency','Paid',FREQ,r.frequency||'')}${f('company','Company / fund')}</div>${f('policy_no','Policy / folio number')}</div>
@@ -505,6 +506,20 @@ function editRec(id,status){
    <div class="row2col"><button class="btn pri" onclick="saveRec(this)">Save</button>${id?`<button class="btn" style="color:var(--red)" onclick="delRec('${id}',this)">Delete</button>`:''}</div>`);
   if(st==='Closed'&&!$('#e_closed_on').value) $('#e_closed_on').value=today();
   stageUi();
+}
+const canPick = () => 'contacts' in navigator && 'ContactsManager' in window;
+function cleanTel(v){ const raw=String(v||'').trim(), d=raw.replace(/\D/g,''); return d.length===12&&d.startsWith('91') ? d.slice(2) : d.length===11&&d[0]==='0' ? d.slice(1) : raw[0]==='+' ? '+'+d : d; }
+function setTel(v){ $('#e_phone').value=v; $('#tels').innerHTML=''; dup(); }
+async function pickContact(){
+  try{
+    const c=(await navigator.contacts.select(['name','tel','email'],{multiple:false}))[0]; if(!c || !$('#e_phone')) return;
+    const tels=[...new Set((c.tel||[]).map(cleanTel).filter(Boolean))], name=((c.name||[])[0]||'').trim(), mail=((c.email||[])[0]||'').trim();
+    if(name && !$('#e_name').value.trim()) $('#e_name').value=name;
+    if(mail && !$('#e_email').value.trim()) $('#e_email').value=mail;
+    if(!tels.length) return toast('This contact has no phone number',true);
+    if(tels.length===1) return setTel(tels[0]);
+    $('#tels').innerHTML='<span class="sub" style="width:100%">Choose a number:</span>'+tels.map(t=>`<button class="chip" onclick="setTel('${esc(t)}')">${esc(t)}</button>`).join('');
+  }catch(e){ toast(e.name==='SecurityError'||e.name==='InvalidStateError'?'Please tap Pick from contacts again':'Contacts could not be opened on this phone',true); }
 }
 function stageUi(){ const s=$('#e_status').value; $('#clo').classList.toggle('hide',s!=='Closed'); $('#e_next_followup').closest('.field').classList.toggle('hide',s==='Closed'||s==='Lost'); }
 function dup(){ const d=$('#e_phone').value.replace(/\D/g,'').slice(-10), id=$('#e_id').value, x=d.length===10&&S.R.find(r=>r.id!==id&&String(r.phone).replace(/\D/g,'').slice(-10)===d);
@@ -539,7 +554,7 @@ function openSettings(){
   const s=S.set, f=(k,l,h)=>`<div class="field"><label>${l}</label><input type="${k==='me'?'text':'email'}" id="s_${k}" value="${esc(s[k])}" style="width:100%"><div class="sub">${h}</div></div>`;
   modal('Settings',`${f('me','Your name','Used in WhatsApp messages')}${f('email','Daily 8 AM email goes to','Empty = the Google account that runs this app')}${f('backup','Weekly backup goes to','Every Sunday. Empty = backup off')}
    <div class="row2col"><button class="btn pri" onclick="saveSet(this)">Save</button><button class="btn" onclick="busy(this,async()=>toast(await call('testEmail')))">Send today's email now</button><button class="btn" onclick="busy(this,async()=>toast(await call('backupNow')))">Back up now</button></div>
-   <div class="box"><b>🔔 Phone reminders</b><div class="sub" style="margin:6px 0 10px">${S.push?'On for this device.':'Off for this device.'} Devices connected: ${S.devices||0}. App version 5.</div><button class="btn ${S.push?'':'pri'}" onclick="pushOn(this)">${S.push?'Send a test':'Turn on'}</button>${S.push?' <button class="btn" onclick="busy(this,async()=>{ const n=await call(\'testPush\',{alarm:1}); toast(n.sent?\'Alarm sent. Lock your phone to try it.\':\'The alarm was not accepted\',!n.sent); })">Test alarm</button>':''}</div>
+   <div class="box"><b>🔔 Phone reminders</b><div class="sub" style="margin:6px 0 10px">${S.push?'On for this device.':'Off for this device.'} Devices connected: ${S.devices||0}. App version 6.</div><button class="btn ${S.push?'':'pri'}" onclick="pushOn(this)">${S.push?'Send a test':'Turn on'}</button>${S.push?' <button class="btn" onclick="testAlarm(this)">Test alarm</button>':''}</div>
    <div class="box"><b>Import from old sheet</b><div class="sub" style="margin:6px 0 10px">You choose which rows come in. The old sheet is not changed.</div><button class="btn" onclick="openImport(this)">Review rows</button></div>
    <div class="box"><b>Change password</b><div class="field"><input type="password" id="p_old" placeholder="Current password" autocomplete="current-password" style="width:100%"></div><div class="field"><input type="password" id="p_new" placeholder="New password (8 or more)" autocomplete="new-password" style="width:100%"></div><button class="btn" onclick="changePw(this)">Change</button></div>
    <button class="btn" style="margin-top:14px" onclick="logout()">Log out</button>`);
